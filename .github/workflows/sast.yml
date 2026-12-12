@@ -106,15 +106,20 @@ jobs:
           found=0
           for f in sarif-results/*.sarif; do
             found=1
-            payload=$(jq -nc --arg sha "$SHA" --arg ref "$REF" \
-              --arg sarif "$(gzip -c "$f" | base64 -w0)" \
-              '{commit_sha:$sha, ref:$ref, sarif:$sarif, tool_name:"CodeQL"}')
+            # The encoded SARIF goes through files, never argv: Linux caps one
+            # argument at 128 KiB (MAX_ARG_STRLEN), and a JS/TS SARIF passed
+            # with `--arg` failed with "jq: Argument list too long" (exit 126).
+            gzip -c "$f" | base64 -w0 > "$RUNNER_TEMP/sarif.b64"
+            jq -nc --arg sha "$SHA" --arg ref "$REF" \
+              --rawfile sarif "$RUNNER_TEMP/sarif.b64" \
+              '{commit_sha:$sha, ref:$ref, sarif:$sarif, tool_name:"CodeQL"}' \
+              > "$RUNNER_TEMP/payload.json"
             code=$(curl -sS -o /tmp/u.json -w '%{http_code}' -X POST \
               -H "Authorization: Bearer $TOKEN" \
               -H 'Accept: application/vnd.github+json' \
               -H 'X-GitHub-Api-Version: 2022-11-28' \
               "https://api.github.com/repos/${GITHUB_REPOSITORY}/code-scanning/sarifs" \
-              --data-binary @- <<<"$payload")
+              --data-binary "@$RUNNER_TEMP/payload.json")
             if [ "$code" != "202" ]; then
               echo "::error title=CodeQL::$f upload returned HTTP $code"; cat /tmp/u.json; exit 1
             fi
